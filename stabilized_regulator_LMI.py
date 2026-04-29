@@ -1,0 +1,209 @@
+import numpy as np
+from scipy.linalg import eig
+import cvxpy as cp
+import warnings
+
+
+def stabilizing_control_design():
+    """
+    Проектирование стабилизирующего управления для системы
+        x' = A * x + B * u
+    с обратной связью по состоянию:
+        u = G * x
+
+    Используется LMI-подход для нахождения матрицы усиления G,
+    обеспечивающей асимптотическую устойчивость замкнутой системы
+        x' = (A + B*G) * x
+    """
+
+    # ----------------------------------------------------------------
+    # Матрицы системы
+    # ----------------------------------------------------------------
+
+    A = np.array([[-2.5, 1.0],
+                  [0.0, 1.0]])
+
+    B = np.array([[1.0],
+                  [1.0]])
+
+    nx = A.shape[0]  # размерность состояния
+    nu = B.shape[1]  # размерность управления
+
+    print("=" * 70)
+    print("ПРОЕКТИРОВАНИЕ СТАБИЛИЗИРУЮЩЕГО УПРАВЛЕНИЯ")
+    print("=" * 70)
+
+    print("\nМатрица системы A:")
+    print(A)
+    print("\nМатрица управления B:")
+    print(B)
+
+    print(f"\nРазмерность состояния: nx = {nx}")
+    print(f"Размерность управления: nu = {nu}")
+
+    # ----------------------------------------------------------------
+    # Анализ устойчивости разомкнутой системы
+    # ----------------------------------------------------------------
+
+    print("\n" + "-" * 70)
+    print("Анализ разомкнутой системы x' = A*x:")
+    print("-" * 70)
+
+    eigvals_A, _ = eig(A)
+    print("\nСобственные значения матрицы A:")
+    for i, lam in enumerate(eigvals_A):
+        if np.abs(lam.imag) < 1e-10:
+            print(f"  λ_{i + 1} = {lam.real:.6f}")
+        else:
+            print(f"  λ_{i + 1} = {lam.real:.6f} + j{abs(lam.imag):.6f}")
+
+    max_real_A = np.max(np.real(eigvals_A))
+    if max_real_A >= 0:
+        print(f"\n⚠ Разомкнутая система НЕУСТОЙЧИВА (max Re(λ) = {max_real_A:.6f})")
+    else:
+        print(f"\n✓ Разомкнутая система устойчива")
+
+    # ----------------------------------------------------------------
+    # Решение LMI для синтеза управления
+    # ----------------------------------------------------------------
+
+    print("\n" + "-" * 70)
+    print("Решение LMI для синтеза управления:")
+    print("-" * 70)
+
+    # Переменные:
+    # Y - симметричная положительно определенная матрица (nx × nx)
+    # Z - матрица (nu × nx), содержит параметры управления
+    Y = cp.Variable((nx, nx), symmetric=True)
+    Z = cp.Variable((nu, nx))
+
+    eps = 0.01
+
+    # LMI-ограничение:
+    # Y*A' + A*Y + Z'*B' + B*Z < -eps*I
+    # X > 0  (в оригинальном коде это опечатка, должно быть Y > 0)
+    lmi = Y @ A.T + A @ Y + Z.T @ B.T + B @ Z
+
+    constraints = [
+        lmi << -eps * np.eye(nx),  # LMI-ограничение (строгое)
+        Y >> np.zeros((nx, nx))  # Y > 0 (положительная определенность)
+    ]
+
+    # Целевая функция (минимизация trace(Y))
+    objective = cp.Minimize(cp.trace(Y))
+
+    # Формирование и решение задачи
+    problem = cp.Problem(objective, constraints)
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore')
+        try:
+            problem.solve(solver=cp.SCS, verbose=False, max_iters=10000)
+        except Exception as e:
+            print(f"Ошибка SCS: {e}")
+            try:
+                problem.solve(solver=cp.CVXOPT, verbose=False)
+            except Exception as e2:
+                print(f"Ошибка CVXOPT: {e2}")
+                problem.solve(verbose=False)
+
+    # ----------------------------------------------------------------
+    # Проверка статуса решения
+    # ----------------------------------------------------------------
+
+    print(f"\nСтатус решения: {problem.status}")
+
+    if problem.status == cp.OPTIMAL or problem.status == 'optimal':
+        print("✓ LMI УДОВЛЕТВОРЕНО - управление найдено успешно\n")
+
+        # Получение значений матриц
+        Y_val = Y.value
+        Z_val = Z.value
+
+        print("Матрица Y (решение Ляпунова):")
+        print(Y_val)
+
+        print("\nМатрица Z (параметры управления):")
+        print(Z_val)
+
+        # Вычисление матрицы усиления G = Z * inv(Y)
+        G = Z_val @ np.linalg.inv(Y_val)
+
+        print("\nМатрица усиления управления G = Z * Y^{-1}:")
+        print(G)
+
+        # -------- Проверка решения --------
+
+        print("\n" + "-" * 70)
+        print("Проверка решения:")
+        print("-" * 70)
+
+        # Проверка LMI
+        lmi_check = Y_val @ A.T + A @ Y_val + Z_val.T @ B.T + B @ Z_val
+        eigvals_lmi = np.linalg.eigvals(lmi_check)
+        max_eig_lmi = np.max(np.real(eigvals_lmi))
+        print(f"\nМаксимальное собственное значение LMI: {max_eig_lmi:.6e}")
+        print(f"(должно быть < -eps = -{eps})")
+
+        if max_eig_lmi < -eps:
+            print("✓ LMI-ограничение удовлетворено")
+        else:
+            print("✗ LMI-ограничение НЕ удовлетворено")
+
+        # Проверка положительной определенности Y
+        eigvals_Y = np.linalg.eigvals(Y_val)
+        min_eig_Y = np.min(np.real(eigvals_Y))
+        print(f"\nМинимальное собственное значение Y: {min_eig_Y:.6e}")
+        if min_eig_Y > 0:
+            print("✓ Y положительно определена")
+        else:
+            print("✗ Y не положительно определена")
+
+        # -------- Анализ замкнутой системы --------
+
+        print("\n" + "-" * 70)
+        print("Анализ замкнутой системы x' = (A + B*G) * x:")
+        print("-" * 70)
+
+        A_cl = A + B @ G  # Замкнутая система
+
+        print("\nМатрица замкнутой системы A_cl = A + B*G:")
+        print(A_cl)
+
+        eigvals_cl, _ = eig(A_cl)
+
+        print("\nСобственные значения замкнутой системы:")
+        for i, lam in enumerate(eigvals_cl):
+            if np.abs(lam.imag) < 1e-10:
+                print(f"  λ_{i + 1} = {lam.real:.6f}")
+            else:
+                print(f"  λ_{i + 1} = {lam.real:.6f} + j{abs(lam.imag):.6f}")
+
+        max_real_cl = np.max(np.real(eigvals_cl))
+        print(f"\nМаксимальная действительная часть: {max_real_cl:.6f}")
+
+        if max_real_cl < 0:
+            print("✓ ЗАМКНУТАЯ СИСТЕМА УСТОЙЧИВА")
+            print(f"  (все собственные значения имеют отрицательную действительную часть)")
+        else:
+            print("✗ ЗАМКНУТАЯ СИСТЕМА НЕУСТОЙЧИВА")
+
+    elif problem.status == cp.INFEASIBLE or problem.status == 'infeasible':
+        print("✗ LMI НЕ УДОВЛЕТВОРЕНО - управление не найдено")
+        print("  Система не стабилизируема с помощью линейной обратной связи")
+        G = None
+
+    else:
+        print(f"⚠ Ошибка при решении: {problem.status}")
+        G = None
+
+    print("\n" + "=" * 70)
+
+    return G
+
+
+# ====================================================================
+# Точка входа
+# ====================================================================
+if __name__ == '__main__':
+    G_optimal = stabilizing_control_design()
